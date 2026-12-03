@@ -8,11 +8,14 @@ import re
 from typing import Protocol
 
 from polyglotblobkit import validate_key, validate_filename
+from blob_filename_fix import UnicodeFilenameError
 from polyglotblobkit.config import Config
 from polyglotblobkit.limits import UploadSizeLimiter, UploadTooLargeError
+from polyglotblobkit.storage import AzureFilenameStorage, MinioFilenameStorage, S3FilenameStorage
 from .tokens import Identity, SecurityError, AuthenticationError
 
 _PERMISSIONS = frozenset({'upload', 'download', 'delete', 'policy'})
+_SHARING_ADAPTERS = (AzureFilenameStorage, S3FilenameStorage, MinioFilenameStorage)
 _LOG = logging.getLogger('polyglotblobkit.security.audit')
 
 
@@ -135,7 +138,7 @@ class TenantGateway:
         try:
             binding = self._authorize(token, tenant, action)
             result = operation(binding)
-        except (SecurityError, UploadTooLargeError) as exc:
+        except (SecurityError, UploadTooLargeError, UnicodeFilenameError) as exc:
             _LOG.info('action=%s tenant=%s outcome=denied code=%s', action, known, exc.code)
             raise
         except Exception:
@@ -146,6 +149,21 @@ class TenantGateway:
 
     def browser_policy(self, token, tenant):
         return self._run(token, tenant, 'policy', lambda b: b.policy.config.browser_policy())
+
+    def _upload_filename_policy(self, tenant):
+        """Read the policy for a tenant already authorized by the upload session."""
+        return self._bindings[tenant].policy.config.filename_unicode_policy
+
+    def _store_upload(self, binding, limiter, filename, data):
+        validate_filename(filename, filename_unicode_policy=binding.policy.config.filename_unicode_policy)
+        storage = binding.storage
+        if type(storage) in _SHARING_ADAPTERS:
+            payload = limiter._checked(data, share=True)
+        else:
+            # Custom adapters retain the ordinary temporary binary stream.
+            payload = limiter._copy_checked(data)
+        with payload as staged:
+            return validate_key(storage.upload(filename, staged))
 
     @contextmanager
     def upload_session(self, token, tenant):
@@ -166,13 +184,11 @@ class TenantGateway:
                 if not active or used:
                     raise RuntimeError('Upload session unavailable')
                 used = True
-                validate_filename(filename)
-                with limiter.checked(data) as staged:
-                    key = validate_key(binding.storage.upload(filename, staged))
+                key = self._store_upload(binding, limiter, filename, data)
                 completed = True
                 return key
             yield limiter.max_bytes, write
-        except (SecurityError, UploadTooLargeError) as exc:
+        except (SecurityError, UploadTooLargeError, UnicodeFilenameError) as exc:
             _LOG.info('action=upload tenant=%s outcome=denied code=%s', known, exc.code)
             raise
         except BaseException:
@@ -184,9 +200,8 @@ class TenantGateway:
 
     def upload(self, token, tenant, filename, data):
         def operation(b):
-            validate_filename(filename)
-            with UploadSizeLimiter(b.policy.config.max_upload_mb).checked(data) as staged:
-                return validate_key(b.storage.upload(filename, staged))
+            limiter = UploadSizeLimiter(b.policy.config.max_upload_mb)
+            return self._store_upload(b, limiter, filename, data)
         return self._run(token, tenant, 'upload', operation)
 
     def download(self, token, tenant, key):

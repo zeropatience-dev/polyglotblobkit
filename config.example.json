@@ -2,6 +2,7 @@
   "version": 1,
   "max_upload_mb": 5,
   "locale": "de",
+  "filename_unicode_policy": "compatible",
   "modules": {
     "ui_limiter": true,
     "backend_limiter": true,

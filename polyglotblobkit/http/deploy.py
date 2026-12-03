@@ -4,11 +4,13 @@ from pathlib import Path
 from polyglotblobkit import Config
 from polyglotblobkit.security import Binding, Grant, Identity, RS256Verifier, TenantGateway, TenantPolicy
 from polyglotblobkit.storage import AzureFilenameStorage, S3FilenameStorage, MinioFilenameStorage
-from .api import create_app as make_app
+from .api import DEFAULT_UPLOAD_RECEIVE_TIMEOUT_SECONDS, create_app as make_app
 
 
 def create_app():
     env = os.environ
+    receive_timeout = float(env.get('PBK_UPLOAD_RECEIVE_TIMEOUT_SECONDS',
+                                    DEFAULT_UPLOAD_RECEIVE_TIMEOUT_SECONDS))
     tenant = env['PBK_TENANT']
     issuer, audience, subject = (env[k] for k in ('PBK_ISSUER', 'PBK_AUDIENCE', 'PBK_SUBJECT'))
     config = Config.load(env['PBK_CONFIG'])
@@ -30,7 +32,8 @@ def create_app():
     gateway = TenantGateway(verifier=verifier,
         bindings=[Binding(TenantPolicy(tenant, config, int(env.get('PBK_REQUESTS_PER_MINUTE','60'))), env['PBK_RESOURCE_ID'], storage)],
         grants=[Grant(Identity(issuer,subject), tenant, frozenset(env['PBK_PERMISSIONS'].split(',')))])
-    app = make_app(gateway, max_concurrent_uploads=int(env.get('PBK_CONCURRENT_UPLOADS','4')))
+    app = make_app(gateway, max_concurrent_uploads=int(env.get('PBK_CONCURRENT_UPLOADS','4')),
+                   upload_receive_timeout_seconds=receive_timeout)
     @app.on_event('shutdown')
     def close_client():
         client.close()

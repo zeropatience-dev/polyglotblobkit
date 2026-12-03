@@ -2,6 +2,7 @@
 from polyglotblobkit import (METADATA_KEY, new_key, validate_key, validate_filename,
     encode_filename, decode_filename, content_disposition, UploadSizeLimiter,
     DEFAULT_MAX_UPLOAD_MB, Config)
+from blob_filename_fix import _validate_filename_unicode_policy
 
 # AWS single PutObject ceiling; no implicit multipart or unconditional fallback.
 MAX_SINGLE_PUT_MB = 5000
@@ -13,7 +14,10 @@ class S3FilenameStorage:
     Requires conditional PutObject support (If-None-Match: *). Never retries
     without that condition. Native SDK exceptions and delete semantics are kept.
     """
-    def __init__(self, client, bucket: str, *, max_upload_mb=DEFAULT_MAX_UPLOAD_MB):
+    def __init__(self, client, bucket: str, *, max_upload_mb=DEFAULT_MAX_UPLOAD_MB,
+                 filename_unicode_policy: str = 'compatible'):
+        _validate_filename_unicode_policy(filename_unicode_policy)
+        self.filename_unicode_policy = filename_unicode_policy
         if not isinstance(bucket, str) or not bucket or bucket != bucket.strip():
             raise ValueError('Expected a configured bucket name')
         self.client, self.bucket = client, bucket
@@ -31,10 +35,11 @@ class S3FilenameStorage:
             raise ValueError('S3 preview requires a server-side upload limit')
         result = cls(client, bucket, max_upload_mb=config.max_upload_mb)
         result.legacy_enabled = config.modules.legacy_support
+        result.filename_unicode_policy = config.filename_unicode_policy
         return result
 
     def upload(self, filename: str, data) -> str:
-        metadata = {METADATA_KEY: encode_filename(filename)}
+        metadata = {METADATA_KEY: encode_filename(filename, filename_unicode_policy=self.filename_unicode_policy)}
         key = new_key()
         with self.limiter.checked(data) as checked:
             self.client.put_object(Bucket=self.bucket, Key=key, Body=checked,

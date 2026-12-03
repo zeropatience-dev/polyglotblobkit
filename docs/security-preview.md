@@ -1,5 +1,8 @@
 # 0.6 security module preview (based on v0.4.0)
 
+> **Historical snapshot.** The text below records an earlier milestone.
+> See [current compatibility and verification](compatibility.md) for this checkout.
+
 This is a feature branch, not a production release or a merge of the 0.5 REST prototype. Existing imports and standalone UI modules are unchanged. Install `pip install '.[security]'` for the optional static RS256 verifier. The tenant gateway uses a trusted identity verifier, immutable local policy and grants, a distinct storage adapter and canonical physical resource ID for each tenant, and deny-by-default permissions. A tenant ID or UUID is never a credential. Access is granted per tenant, not per individual document: an authorized reader can read any known object key in that tenant. No unrestricted legacy lookup is provided.
 
 ## Integrator obligations

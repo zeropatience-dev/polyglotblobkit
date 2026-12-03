@@ -1,5 +1,8 @@
 # Storage preview 0.7.0a1
 
+> **Historical snapshot.** The text below records an earlier milestone.
+> See [current compatibility and verification](compatibility.md) for this checkout.
+
 Existing Azure integrations may keep their current adapter. The S3 and MinIO
 adapters are optional; MinIO uses boto3 against a trusted S3-compatible endpoint.
 The REST prototype is not included in this branch. This is not a production release.

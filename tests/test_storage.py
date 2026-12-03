@@ -1,5 +1,7 @@
 import io
 import unittest
+from blob_filename_fix import UnicodeFilenameError
+from tempfile import SpooledTemporaryFile
 from unittest.mock import Mock, patch
 from polyglotblobkit import (Config, Modules, METADATA_KEY, encode_filename,
     UploadTooLargeError, new_key)
@@ -87,6 +89,82 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(self.client.calls,[])
     def test_limit_cannot_disable(self):
         with self.assertRaises(ValueError): S3FilenameStorage.from_config(self.client,'tenant-a',Config(modules=Modules(backend_limiter=False)),allow_unlimited_uploads=True)
+    def test_direct_and_gateway_uploads_apply_their_own_unicode_policy(self):
+        config = Config(filename_unicode_policy='strict')
+        identity = Identity('issuer', 'alice')
+        verifier = Mock()
+        verifier.verify.return_value = identity
+        name = 'file\u202e.txt'
+        container = Mock()
+        for storage in (
+            AzureFilenameStorage.from_config(container, config),
+            S3FilenameStorage.from_config(self.client, 'tenant-a', config),
+            MinioFilenameStorage(self.client, 'tenant-a', filename_unicode_policy='strict'),
+        ):
+            with self.subTest(adapter=type(storage)), self.assertRaises(UnicodeFilenameError):
+                storage.upload(name, b'x')
+        gateway = TenantGateway(
+            verifier=verifier, bindings=[Binding(TenantPolicy('a', config), 's3/tenant-a', self.s)],
+            grants=[Grant(identity, 'a', frozenset({'upload'}))],
+        )
+        with self.assertRaises(UnicodeFilenameError):
+            gateway.upload('alice', 'a', name, b'x')
+        with gateway.upload_session('alice', 'a') as (_, write):
+            with self.assertRaises(UnicodeFilenameError):
+                write(name, b'x')
+        self.assertEqual(self.client.calls, [])
+        container.get_blob_client.assert_not_called()
+
+    def test_forged_validation_attributes_do_not_bypass_adapter_limit(self):
+        data = io.BytesIO(b'x' * 1_000_001)
+        data.validated = True
+        data.size = 0
+        with self.assertRaises(UploadTooLargeError):
+            self.s.upload('x', data)
+        self.assertEqual(self.client.calls, [])
+        self.assertFalse(data.closed)
+
+    def test_gateway_uses_one_spool_and_keeps_adapter_limit(self):
+        verifier = Mock()
+        identity = Identity('issuer', 'alice')
+        verifier.verify.return_value = identity
+        gateway = TenantGateway(
+            verifier=verifier,
+            bindings=[Binding(TenantPolicy('a', Config(max_upload_mb=2)), 's3/tenant-a', self.s)],
+            grants=[Grant(identity, 'a', frozenset({'upload'}))],
+        )
+        with patch('blob_filename_fix.limits.SpooledTemporaryFile', wraps=SpooledTemporaryFile) as spool:
+            with self.assertRaises(UploadTooLargeError) as error:
+                gateway.upload('alice', 'a', 'x', io.BytesIO(b'x' * 1_000_001))
+            self.assertEqual(error.exception.limit_bytes, 1_000_000)
+            self.assertEqual(self.client.calls, [])
+            spool.assert_called_once()
+            spool.reset_mock()
+
+            key = gateway.upload('alice', 'a', '合同.pdf', io.BytesIO(b'payload'))
+            self.assertEqual(self.client.objects['tenant-a', key][1], b'payload')
+            spool.assert_called_once()
+
+    def test_gateway_custom_adapter_keeps_the_legacy_stream_contract(self):
+        class CustomStorage(S3FilenameStorage):
+            def upload(self, filename, data):
+                self.payload = data
+                self.received = data.write(b''), data.tell(), data.read()
+                return new_key()
+
+        storage = CustomStorage(self.client, 'tenant-a')
+        identity = Identity('issuer', 'alice')
+        verifier = Mock()
+        verifier.verify.return_value = identity
+        gateway = TenantGateway(
+            verifier=verifier,
+            bindings=[Binding(TenantPolicy('a', Config(max_upload_mb=1)), 's3/tenant-a', storage)],
+            grants=[Grant(identity, 'a', frozenset({'upload'}))],
+        )
+        gateway.upload('alice', 'a', 'x', io.BytesIO(b'payload'))
+        self.assertEqual(storage.received, (0, 0, b'payload'))
+        self.assertTrue(storage.payload.closed)
+
     def test_single_put_ceiling(self):
         with self.assertRaises(ValueError): S3FilenameStorage(self.client,'tenant-a',max_upload_mb=5001)
     def test_early_exit_closes_body(self):
@@ -125,6 +203,34 @@ class SDKContractTests(unittest.TestCase):
         self.stub.add_response('delete_object',{}, {'Bucket':'tenant-a','Key':key})
         with patch('polyglotblobkit.storage.s3.new_key',return_value=key): self.assertEqual(self.s.upload('合同.pdf',b'x'),key)
         self.s.delete(key); self.stub.assert_no_pending_responses()
+    def test_sdk_receives_the_shared_seekable_body(self):
+        from botocore.stub import ANY
+        identity = Identity('issuer', 'alice')
+        verifier = Mock()
+        verifier.verify.return_value = identity
+        gateway = TenantGateway(
+            verifier=verifier,
+            bindings=[Binding(TenantPolicy('a'), 's3/tenant-a', self.s)],
+            grants=[Grant(identity, 'a', frozenset({'upload'}))],
+        )
+        key = new_key()
+        self.stub.add_response('put_object', {}, {
+            'Bucket': 'tenant-a', 'Key': key, 'Body': ANY,
+            'Metadata': {METADATA_KEY: encode_filename('合同.pdf')},
+            'IfNoneMatch': '*', 'ContentType': 'application/octet-stream',
+        })
+        def inspect_body(params, **kwargs):
+            body = params['Body']
+            body.seek(0, 2)
+            self.assertEqual(body.tell(), 7)
+            body.seek(0)
+            self.assertEqual(body.read(), b'payload')
+            body.seek(0)
+        self.client.meta.events.register_first('before-parameter-build.s3.PutObject', inspect_body)
+        with patch('polyglotblobkit.storage.s3.new_key', return_value=key):
+            self.assertEqual(gateway.upload('alice', 'a', '合同.pdf', io.BytesIO(b'payload')), key)
+        self.stub.assert_no_pending_responses()
+
     def test_sdk_collision_is_not_retried_unconditionally(self):
         from botocore.exceptions import ClientError
         key=new_key()

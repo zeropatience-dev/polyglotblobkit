@@ -1,13 +1,16 @@
 """Adapter for an existing synchronous Azure SDK ContainerClient."""
 from . import (METADATA_KEY, new_key, validate_key, validate_filename, encode_filename,
-               decode_filename, content_disposition)
+               decode_filename, content_disposition, _validate_filename_unicode_policy)
 from contextlib import nullcontext
 from .limits import DEFAULT_MAX_UPLOAD_MB, UploadSizeLimiter
 from .config import Config
 
 
 class AzureFilenameStorage:
-    def __init__(self, container_client, *, max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB):
+    def __init__(self, container_client, *, max_upload_mb: int = DEFAULT_MAX_UPLOAD_MB,
+                 filename_unicode_policy: str = 'compatible'):
+        _validate_filename_unicode_policy(filename_unicode_policy)
+        self.filename_unicode_policy = filename_unicode_policy
         self.container = container_client
         self.limiter = UploadSizeLimiter(max_upload_mb)
         self.legacy_enabled = True
@@ -23,11 +26,12 @@ class AzureFilenameStorage:
         if not config.modules.backend_limiter:
             storage.limiter = None
         storage.legacy_enabled = config.modules.legacy_support
+        storage.filename_unicode_policy = config.filename_unicode_policy
         return storage
 
     def upload(self, filename: str, data) -> str:
         """Upload bytes or a binary stream as a new block blob; never overwrite."""
-        metadata = {METADATA_KEY: encode_filename(filename)}
+        metadata = {METADATA_KEY: encode_filename(filename, filename_unicode_policy=self.filename_unicode_policy)}
         key = new_key()
         with (self.limiter.checked(data) if self.limiter is not None else nullcontext(data)) as checked_data:
             self.container.get_blob_client(key).upload_blob(
