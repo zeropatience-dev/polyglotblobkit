@@ -1,5 +1,5 @@
 # Python 3.13.18, multi-platform index (includes linux/amd64 and linux/arm64).
-FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
+FROM python:3.15-slim@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 # Apply the Debian trixie fixes for CVE-2026-124851 and CVE-2026-135901.
 # The dated archive still requires Debian's signature; only its expiry check is disabled.
 RUN printf '%s\n' 'deb [check-valid-until=no signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://snapshot.debian.org/archive/debian-security/20261203T000000Z/ trixie-security main' > /tmp/pbk-security.list \
