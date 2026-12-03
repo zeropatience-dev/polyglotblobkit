@@ -7,15 +7,6 @@ security certification, guaranteed support period or response-time SLA. Use
 synthetic data in an isolated test environment; do not expose the preview gateway
 publicly or process confidential documents with it.
 
-## Maintainer Responsibilities
-
-We follow a Coordinated Vulnerability Disclosure (CVD) approach.
-
-- Investigate, verify and assess reported vulnerabilities.
-- Develop and test fixes for confirmed vulnerabilities.
-- Publish security updates and accompanying security advisories.
-- Coordinate disclosure with the reporter to protect affected users.
-
 ## Report a vulnerability privately
 
 Use the repository's Security tab → Report a vulnerability if private
@@ -31,6 +22,16 @@ expected and observed behavior, impact and any suggested mitigation. Redact
 secrets and environment identifiers. Coordinate public disclosure with the
 maintainer; no fixed response time or bounty is promised.
 
+## Maintainer Responsibilities
+
+We follow Coordinated Vulnerability Disclosure (CVD). Reports use the private
+channel above while the maintainers and reporter coordinate disclosure.
+
+- Investigate, verify and assess reported vulnerabilities.
+- Develop and test fixes for confirmed vulnerabilities where feasible.
+- Publish security updates and accompanying advisories when ready.
+- Coordinate disclosure timing and content with the reporter to protect affected users.
+
 ## Integration responsibilities
 
 - Use least-privilege credentials and verified identities. UUIDs are not secrets.
@@ -39,7 +40,14 @@ maintainer; no fixed response time or bounty is promised.
 - Do not depend on the browser size limiter for security or signature checks for
   malware detection. The static RS256 example lacks automated key rotation and
   revocation; rate and concurrency limits are per process.
-- Review dependencies, provider policies and configuration before any evaluation.
+- The optional strict filename policy targets explicit bidi controls. Lookalike
+  characters and other Unicode spoofing patterns can remain.
+- Base64 filename metadata is reversible. Limit metadata-reading privileges,
+  avoid personal information in names and keep filename headers out of logs.
+- The upload receive deadline covers application staging. Apply separate
+  reverse-proxy, ASGI server and provider timeouts and resource limits.
+- Review [dependency and container findings](docs/supply-chain.md#review-on-2026-12-03),
+  provider policies and configuration before any evaluation.
 
 See [compatibility](docs/compatibility.md) for verification boundaries. No
 project-operated telemetry or central file registry is required. Security-relevant

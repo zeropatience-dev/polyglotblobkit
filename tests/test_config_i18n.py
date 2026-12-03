@@ -1,10 +1,14 @@
 import json
+import os
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
 from polyglotblobkit import Config, Modules, message, resolve_locale, SUPPORTED_LOCALES, UploadTooLargeError
 from polyglotblobkit.azure import AzureFilenameStorage
 from blob_filename_fix.azure import AzureFilenameStorage as OldAzure
+from blob_filename_fix import UnicodeFilenameError, decode_filename, encode_filename, validate_filename
 from blob_filename_fix import UploadTooLargeError as OldError
 
 class ConfigTests(unittest.TestCase):
@@ -46,6 +50,37 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ValueError):s.download_legacy('old.pdf')
         client.get_blob_client.assert_not_called()
 
+class FilenameUnicodeTests(unittest.TestCase):
+    def test_strict_config_and_projection(self):
+        self.assertEqual(Config().filename_unicode_policy, 'compatible')
+        config = Config.from_dict({'filename_unicode_policy': 'strict'})
+        self.assertEqual(config.browser_policy()['filename_unicode_policy'], 'strict')
+        for value in (None, True, 1, [], 'STRICT', 'unknown'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                Config.from_dict({'filename_unicode_policy': value})
+
+    def test_shared_unicode_cases(self):
+        path = Path(__file__).with_name('unicode_filename_cases.json')
+        cases = json.loads(path.read_text(encoding='utf-8'))
+        strict = {'filename_unicode_policy': 'strict'}
+        for name in cases['accepted']:
+            with self.subTest(name=repr(name)):
+                self.assertEqual(validate_filename(name, **strict), name)
+                self.assertEqual(decode_filename(encode_filename(name, **strict), **strict), name)
+        for name in cases['unsafe']:
+            with self.subTest(name=repr(name)):
+                encoded = encode_filename(name)
+                self.assertEqual(decode_filename(encoded), name)
+                with self.assertRaises(UnicodeFilenameError):
+                    encode_filename(name, **strict)
+                with self.assertRaises(UnicodeFilenameError):
+                    decode_filename(encoded, **strict)
+        for name in cases['invalid'] + ['\ud800.pdf', '😀' * 257]:
+            with self.subTest(name=repr(name)), self.assertRaises(ValueError):
+                validate_filename(name, **strict)
+        self.assertEqual(validate_filename('😀' * 256, **strict), '😀' * 256)
+
+
 class I18nTests(unittest.TestCase):
     def test_all_languages(self):
         self.assertEqual(set(SUPPORTED_LOCALES),set('en de fr es tr zh ja ar'.split()))
@@ -63,7 +98,33 @@ class I18nTests(unittest.TestCase):
         with self.assertRaises(ValueError):message('UPLOAD_TOO_LARGE','de')
         with self.assertRaises(KeyError):message('unknown','de')
     def test_catalog_consistency(self):
-        catalog=json.loads((Path(__file__).resolve().parents[1]/'blob_filename_fix/messages.json').read_text())
+        path = Path(__file__).resolve().parents[1] / 'blob_filename_fix/messages.json'
+        catalog = json.loads(path.read_text(encoding='utf-8'))
         for translations in catalog.values():
             self.assertEqual(set(translations),set(catalog['en']))
             self.assertEqual(translations['UPLOAD_TOO_LARGE'].count('{limit}'),1)
+
+        accepted = {
+            'fr': 'Fichier accepté.',
+            'ja': 'ファイルは受け入れられました。',
+            'ar': 'تم قبول الملف.',
+        }
+        for locale, text in accepted.items():
+            with self.subTest(locale=locale):
+                self.assertEqual(catalog[locale]['ACCEPTED'], text)
+                self.assertEqual(message('ACCEPTED', locale), text)
+
+    def test_catalog_with_different_default_encodings(self):
+        root = Path(__file__).resolve().parents[1]
+        # Use the C locale without POSIX locale coercion in the mode-off run.
+        env = dict(os.environ, LC_ALL='C', PYTHONCOERCECLOCALE='0')
+        for mode in ('0', '1'):
+            with self.subTest(utf8_mode=mode):
+                result = subprocess.run(
+                    [sys.executable, '-B', '-X', f'utf8={mode}',
+                     '-X', 'warn_default_encoding', '-W', 'error::EncodingWarning',
+                     '-m', 'unittest', 'discover', '-s', 'tests',
+                     '-p', 'test_config_i18n.py', '-k', 'test_catalog_consistency'],
+                    cwd=root, env=env, capture_output=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)

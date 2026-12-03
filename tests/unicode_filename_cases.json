@@ -1,0 +1,48 @@
+{
+  "accepted": [
+    "Größe.pdf",
+    "Été.pdf",
+    "Zażółć.pdf",
+    "İstanbul.pdf",
+    "αρχείο.pdf",
+    "ملف.pdf",
+    "מסמך.pdf",
+    "文書.pdf",
+    "合同.pdf",
+    "문서.pdf",
+    "😀.pdf",
+    "👩\u200d💻.pdf",
+    "✈\ufe0f.pdf",
+    "می\u200cروم.pdf",
+    "ع\u061c1.pdf",
+    "א\u200f-1.pdf",
+    "a\u200e-1.pdf",
+    "a\u200bb.pdf",
+    "a\ufeffb.pdf",
+    "é.pdf",
+    "é.pdf",
+    "Ａ.pdf",
+    "A.pdf",
+    "ﬃ.pdf"
+  ],
+  "unsafe": [
+    "report\u202a.txt",
+    "report\u202b.txt",
+    "report\u202c.txt",
+    "report\u202d.txt",
+    "report\u202e.txt",
+    "report\u2066.txt",
+    "report\u2067.txt",
+    "report\u2068.txt",
+    "report\u2069.txt"
+  ],
+  "invalid": [
+    "",
+    ".",
+    "..",
+    "a/b",
+    "a\\b",
+    "a\n.txt",
+    "a\u0085.txt"
+  ]
+}

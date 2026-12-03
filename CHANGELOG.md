@@ -3,6 +3,24 @@
 Dates are omitted where not independently recorded. Version labels before the
 beta describe development milestones, not necessarily published packages.
 
+## 0.9.0-beta.2 — prepared, unpublished
+
+- Added an optional strict Unicode filename policy and a configurable HTTP
+  upload receive deadline. Accepted filenames retain their exact Unicode
+  spelling and extensions.
+- Reduced successful HTTP uploads through built-in storage adapters from three
+  complete application spools to one while retaining the existing limit checks.
+- Unified API metadata with the Python package version. Fixed the translation
+  catalog test under non-UTF-8 operating-system defaults.
+- Kept sensitive exception details out of HTTP responses and ASGI server logs.
+  Expanded Git exclusions for local credentials and review exports and
+  documented coordinated vulnerability disclosure.
+- Added hash-locked deployment dependencies, pinned container and Action inputs,
+  and updated evaluation guidance and the browser demo.
+
+See the [release notes](docs/release-0.9.0-beta.2.md) for fixes, verification
+scope and outstanding CI and cloud checks.
+
 ## 0.9.0-beta.1 — candidate, not yet released
 
 - Prepared public-facing quickstart, contribution and private security reporting

@@ -1,5 +1,8 @@
 # Local verification — 0.8 integration preview
 
+> **Historical snapshot.** The text below records an earlier milestone.
+> See [current compatibility and verification](compatibility.md) for this checkout.
+
 - Python 3.13.5: 111 tests passed, zero failures or skips (93 inherited + 18 new HTTP/integration tests).
 - Node.js 22: 15 tests passed, zero failures or skips.
 - Translation catalog consistency: passed.

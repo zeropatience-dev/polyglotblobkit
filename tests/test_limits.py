@@ -4,6 +4,7 @@ from unittest.mock import Mock
 
 from blob_filename_fix import UploadSizeLimiter, UploadTooLargeError
 from blob_filename_fix.azure import AzureFilenameStorage
+from blob_filename_fix.limits import _UploadReader, _upload_spool
 
 MB = 1_000_000
 
@@ -77,6 +78,34 @@ class LimiterTests(unittest.TestCase):
         self.assertTrue(staged.closed)
 
 
+    def test_sealed_upload_is_borrowed_only_at_start_and_keeps_owner(self):
+        limiter = UploadSizeLimiter(1)
+        with _upload_spool() as (append, seal):
+            append(b'prefixdata')
+            reader = seal()
+            with self.assertRaises(RuntimeError):
+                append(b'more')
+            with limiter.checked(reader) as borrowed:
+                self.assertIs(borrowed, reader)
+                self.assertFalse(hasattr(borrowed, 'write'))
+                self.assertFalse(hasattr(borrowed, 'fileno'))
+                borrowed.seek(6)
+            with limiter.checked(reader) as remainder:
+                self.assertIsNot(remainder, reader)
+                self.assertEqual(remainder.read(), b'data')
+            self.assertTrue(remainder.closed)
+            self.assertFalse(reader.closed)
+        self.assertTrue(reader.closed)
+        with self.assertRaises(ValueError):
+            with limiter.checked(reader):
+                self.fail('Inactive spool accepted')
+
+    def test_caller_created_reader_has_no_provenance(self):
+        with self.assertRaises(ValueError):
+            with UploadSizeLimiter(1).checked(_UploadReader()):
+                self.fail('Unregistered reader accepted')
+
+
 class AzureLimiterTests(unittest.TestCase):
     def setUp(self):
         self.container = Mock()
@@ -104,6 +133,16 @@ class AzureLimiterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.storage.upload('x.pdf', io.BytesIO(b'x'))
         self.assertTrue(self.client.upload_blob.call_args.args[0].closed)
+
+    def test_adapter_rechecks_the_size_of_an_internal_spool(self):
+        with _upload_spool() as (append, seal):
+            append(b'x' * (MB + 1))
+            payload = seal()
+            with self.assertRaises(UploadTooLargeError):
+                self.storage.upload('x', payload)
+            self.assertFalse(payload.closed)
+        self.assertTrue(payload.closed)
+        self.container.get_blob_client.assert_not_called()
 
     def test_source_error_never_contacts_storage(self):
         source = Mock()

@@ -3,12 +3,14 @@ import base64
 import hashlib
 import io
 import threading
+import traceback
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from tempfile import SpooledTemporaryFile
 from urllib.parse import unquote
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from polyglotblobkit import Config, METADATA_KEY, new_key
+from polyglotblobkit import Config, METADATA_KEY, __version__, encode_filename, message, new_key
 from polyglotblobkit.security import (AuthenticationError, Binding, Grant, Identity,
     TenantGateway, TenantPolicy)
 from polyglotblobkit.storage import S3FilenameStorage, MinioFilenameStorage
@@ -65,6 +67,9 @@ class HTTPTests(unittest.TestCase):
     def upload(self, name='合同_e\u0301.pdf', data=b'content', token='alice', tenant='a', client=None, **headers):
         return (client or self.client).post(f'/v1/tenants/{tenant}/files',content=data,
                 headers={'Authorization':'Bearer '+token,'Content-Type':'application/octet-stream','X-PBK-Filename-B64':base64.b64encode(name.encode('utf-8')).decode('ascii'),**headers})
+
+    def test_api_version_matches_project_version(self):
+        self.assertEqual(self.app.openapi()['info']['version'], __version__)
 
     def test_roundtrip_unicode_and_independent_recovery(self):
         for name in ['Müller.pdf','合同.pdf','ملف.pdf','😀 #%.pdf','e\u0301.pdf','é.pdf','İstanbul.pdf']:
@@ -145,25 +150,319 @@ class HTTPTests(unittest.TestCase):
 
     def test_storage_failure_redacted_then_recovery(self):
         self.backend.fail=True
-        r=self.upload()
+        with SpooledTemporaryFile(mode='w+b') as staged, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', return_value=staged) as spool:
+            r=self.upload()
+            spool.assert_called_once()
+            self.assertTrue(staged.closed)
         self.assertEqual(r.status_code,503)
         self.assertEqual(r.json(),{'code':'OPERATION_FAILED'})
         self.backend.fail=False
         self.assertEqual(self.upload().status_code,201)
 
-    def test_interrupted_body_no_cloud_write(self):
+    async def stream_upload(self, app, receive, sent, name='x.pdf'):
+        async def send(event):
+            sent.append(event)
+
+        path = '/v1/tenants/a/files'
+        await app({
+            'type': 'http', 'asgi': {'version': '3.0'}, 'http_version': '1.1',
+            'method': 'POST', 'scheme': 'http', 'path': path, 'raw_path': path.encode('ascii'),
+            'query_string': b'', 'root_path': '',
+            'headers': [(b'authorization', b'Bearer alice'),
+                        (b'content-type', b'application/octet-stream'),
+                        (b'x-pbk-filename-b64', encode_filename(name).encode('ascii'))],
+            'client': ('test', 1), 'server': ('test', 80),
+        }, receive, send)
+
+    def test_strict_name_is_rejected_before_body_and_without_echo(self):
+        gateway = TenantGateway(
+            verifier=self.verifier,
+            bindings=[Binding(TenantPolicy('a', Config(filename_unicode_policy='strict')), 's3/a', self.a)],
+            grants=[Grant(Identity('issuer', 'alice'), 'a', frozenset({'upload'}))],
+        )
+        name = 'report\u202egnp.txt'
+        sent = []
+
+        async def receive():
+            raise AssertionError('The rejected filename reached body reception')
+
+        with self.assertLogs('polyglotblobkit.security.audit', level='INFO') as logs:
+            asyncio.run(self.stream_upload(create_app(gateway), receive, sent, name=name))
+        self.assertEqual(sent[0]['status'], 400)
+        self.assertEqual(sent[1]['body'], b'{"code":"UNSAFE_UNICODE_FILENAME"}')
+        self.assertNotIn(name, '\n'.join(logs.output))
+        self.assertEqual(self.backend.calls, [])
+
+    def test_http_and_audit_do_not_echo_provider_filename_errors(self):
+        name = 'SYNTHETIC_秘密_fixture.pdf'
+        key = new_key()
+        with TestClient(self.app) as client, self.assertLogs('polyglotblobkit', level='INFO') as logs:
+            for operation, request in (
+                ('put_object', lambda: self.upload(name, client=client)),
+                ('get_object', lambda: client.get(f'/v1/tenants/a/files/{key}', headers={'Authorization': 'Bearer alice'})),
+                ('delete_object', lambda: client.delete(f'/v1/tenants/a/files/{key}', headers={'Authorization': 'Bearer alice'})),
+            ):
+                # The default TestClient raises any exception that escapes to the ASGI server.
+                with self.subTest(operation=operation), patch.object(
+                        self.backend, operation, side_effect=RuntimeError(name)):
+                    response = request()
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json(), {'code': 'OPERATION_FAILED'})
+        self.assertNotIn(name, '\n'.join(logs.output))
+
+    def test_unexpected_identity_failure_never_escapes_to_the_server(self):
+        fixture = 'SYNTHETIC private identity diagnostic fixture'
+        with TestClient(self.app) as client, patch.object(self.verifier, 'verify', side_effect=RuntimeError(fixture)):
+            with self.assertLogs('polyglotblobkit.http.api', level='WARNING') as logs:
+                response = client.get('/v1/tenants/a/policy', headers={'Authorization': 'Bearer alice'})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {'code': 'OPERATION_FAILED'})
+        self.assertEqual(response.headers['cache-control'], 'no-store')
+        self.assertNotIn(fixture, response.text)
+        self.assertNotIn(fixture, '\n'.join(logs.output))
+        self.assertIn('RuntimeError', '\n'.join(logs.output))
+
+    def test_unexpected_error_after_response_start_escapes_only_with_safe_text(self):
+        from fastapi.responses import StreamingResponse
+
+        fixture = 'SYNTHETIC private streaming diagnostic fixture'
+
+        @self.app.get('/test-stream')
+        async def test_stream():
+            async def body():
+                yield b'partial'
+                raise OSError(fixture)
+
+            return StreamingResponse(body())
+
+        with TestClient(self.app) as client, self.assertLogs('polyglotblobkit.http.api', level='WARNING') as logs:
+            with self.assertRaisesRegex(RuntimeError, 'HTTP response interrupted') as error:
+                client.get('/test-stream')
+        self.assertNotIn(fixture, ''.join(traceback.format_exception(error.exception)))
+        self.assertNotIn(fixture, '\n'.join(logs.output))
+        self.assertIn('OSError', '\n'.join(logs.output))
+
+    def test_stream_failure_is_sanitized_and_the_provider_body_is_closed(self):
+        fixture = 'SYNTHETIC_文書_fixture.pdf'
+        original = self.upload(fixture)
+        body = Mock()
+        def fail_during_stream():
+            yield b'partial'
+            raise OSError(fixture)
+        body.chunks.side_effect = fail_during_stream
+        with TestClient(self.app) as client, patch.object(self.backend, 'get_object', return_value={
+                'Metadata': {METADATA_KEY: encode_filename(fixture)}, 'Body': body,
+        }):
+            with self.assertRaisesRegex(RuntimeError, 'Download streaming failed') as error:
+                client.get(f'/v1/tenants/a/files/{original.json()["key"]}',
+                           headers={'Authorization': 'Bearer alice'})
+        self.assertNotIn(fixture, ''.join(traceback.format_exception(error.exception)))
+        body.close.assert_called_once()
+
+    def test_stricter_storage_policy_returns_a_filename_error(self):
+        storage = S3FilenameStorage(self.backend, 'tenant-a', filename_unicode_policy='strict')
+        gateway = TenantGateway(
+            verifier=self.verifier,
+            bindings=[Binding(TenantPolicy('a'), 's3/a', storage)],
+            grants=[Grant(Identity('issuer', 'alice'), 'a', frozenset({'upload'}))],
+        )
+        with TestClient(create_app(gateway)) as client:
+            response = self.upload('file\u202e.txt', client=client)
+            self.assertEqual(response.status_code, 400)
+            self.assertEqual(response.json(), {'code': 'UNSAFE_UNICODE_FILENAME'})
+        self.assertEqual(self.backend.calls, [])
+
+    def test_strict_names_preserve_metadata_and_existing_downloads(self):
+        historical_name = 'old\u2066-file.pdf'
+        historical = self.upload(historical_name)
+        self.assertEqual(historical.status_code, 201)
+        gateway = TenantGateway(
+            verifier=self.verifier,
+            bindings=[Binding(TenantPolicy('a', Config(filename_unicode_policy='strict')), 's3/a', self.a)],
+            grants=[Grant(Identity('issuer', 'alice'), 'a', frozenset({'upload', 'download', 'policy'}))],
+        )
+        new_name = 'e\u0301_מסמך_👩\u200d💻.pdf'
+        headers = {'Authorization': 'Bearer alice'}
+        with TestClient(create_app(gateway)) as client:
+            policy = client.get('/v1/tenants/a/policy', headers=headers)
+            self.assertEqual(policy.json()['filename_unicode_policy'], 'strict')
+            new = self.upload(new_name, client=client)
+            self.assertEqual(new.status_code, 201)
+            for response, name in ((historical, historical_name), (new, new_name)):
+                key = response.json()['key']
+                metadata, content = self.backend.objects['tenant-a', key]
+                self.assertEqual(metadata[METADATA_KEY], encode_filename(name))
+                result = client.get(f'/v1/tenants/a/files/{key}', headers=headers)
+                self.assertEqual(result.status_code, 200)
+                header = result.headers['content-disposition']
+                self.assertTrue(header.isascii())
+                self.assertEqual(unquote(header.split("UTF-8''")[1]), name)
+
+    def test_slow_body_and_provider_transfer_after_receive_deadline(self):
+        app = create_app(self.gateway, upload_receive_timeout_seconds=10)
+
         async def run():
-            events=iter([{'type':'http.request','body':b'first','more_body':True},{'type':'http.disconnect'}]); sent=[]
-            async def receive(): return next(events)
-            async def send(m): sent.append(m)
-            await self.app({'type':'http','asgi':{'version':'3.0'},'http_version':'1.1','method':'POST',
-                'scheme':'http','path':'/v1/tenants/a/files','raw_path':b'/v1/tenants/a/files',
-                'query_string':b'','root_path':'','headers':[(b'authorization',b'Bearer alice'),(b'content-type',b'application/octet-stream'),(b'x-pbk-filename-b64',b'eC5wZGY=')],
-                'client':('test',1),'server':('test',80)},receive,send)
-            self.assertEqual(sent[0]['status'],400)
+            loop = asyncio.get_running_loop()
+            clock = [loop.time()]
+            chunks = iter([b'first', b'second'])
+            sent = []
+
+            async def receive():
+                chunk = next(chunks)
+                clock[0] += 4
+                await asyncio.sleep(0)
+                return {'type': 'http.request', 'body': chunk, 'more_body': chunk == b'first'}
+
+            put_object = self.backend.put_object
+
+            def put_after_deadline(**kwargs):
+                clock[0] += 10
+                return put_object(**kwargs)
+
+            with patch.object(loop, 'time', side_effect=lambda: clock[0]), patch.object(
+                    self.backend, 'put_object', side_effect=put_after_deadline):
+                await self.stream_upload(app, receive, sent)
+            self.assertEqual(sent[0]['status'], 201)
+
         asyncio.run(run())
-        self.assertEqual(self.backend.calls,[])
-        self.assertEqual(self.upload().status_code,201)
+        self.assertEqual(len(self.backend.objects), 1)
+        self.assertEqual(next(iter(self.backend.objects.values()))[1], b'firstsecond')
+
+    def test_receive_timeout_closes_spool_and_releases_capacity(self):
+        app = create_app(self.gateway, max_concurrent_uploads=1, upload_receive_timeout_seconds=10)
+        sent = []
+
+        async def run():
+            loop = asyncio.get_running_loop()
+            real_time = loop.time
+            elapsed = 0
+            first = True
+
+            async def receive():
+                nonlocal elapsed, first
+                elapsed += 6
+                if first:
+                    first = False
+                    return {'type': 'http.request', 'body': b'first', 'more_body': True}
+                await asyncio.Event().wait()
+
+            with patch.object(loop, 'time', side_effect=lambda: real_time() + elapsed):
+                await asyncio.wait_for(self.stream_upload(app, receive, sent), timeout=15)
+
+        with SpooledTemporaryFile(max_size=1, mode='w+b') as staged, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', return_value=staged):
+            asyncio.run(run())
+            self.assertTrue(staged.closed)
+
+        self.assertEqual(sent[0]['status'], 408)
+        self.assertEqual(sent[1]['body'], b'{"code":"UPLOAD_RECEIVE_TIMEOUT"}')
+        self.assertEqual(message('UPLOAD_RECEIVE_TIMEOUT', 'de'),
+                         'Die Upload-Daten konnten nicht rechtzeitig empfangen werden.')
+        self.assertEqual(self.backend.calls, [])
+        with TestClient(app) as client:
+            self.assertEqual(self.upload(client=client).status_code, 201)
+
+    def test_interrupted_body_no_cloud_write(self):
+        app = create_app(self.gateway, max_concurrent_uploads=1)
+        events = iter([{'type': 'http.request', 'body': b'first', 'more_body': True},
+                       {'type': 'http.disconnect'}])
+        sent = []
+
+        async def receive():
+            return next(events)
+
+        with SpooledTemporaryFile(max_size=1, mode='w+b') as staged, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', return_value=staged):
+            asyncio.run(self.stream_upload(app, receive, sent))
+            self.assertTrue(staged.closed)
+
+        self.assertEqual(sent[0]['status'], 400)
+        self.assertEqual(sent[1]['body'], b'{"code":"UPLOAD_INTERRUPTED"}')
+        self.assertEqual(self.backend.calls, [])
+        with TestClient(app) as client:
+            self.assertEqual(self.upload(client=client).status_code, 201)
+
+    def test_cancelled_body_closes_spool_and_releases_capacity(self):
+        app = create_app(self.gateway, max_concurrent_uploads=1)
+
+        async def run():
+            waiting = asyncio.Event()
+            first = True
+            sent = []
+
+            async def receive():
+                nonlocal first
+                if first:
+                    first = False
+                    return {'type': 'http.request', 'body': b'first', 'more_body': True}
+                waiting.set()
+                await asyncio.Event().wait()
+
+            task = asyncio.create_task(self.stream_upload(app, receive, sent))
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            self.assertEqual(sent, [])
+
+        with SpooledTemporaryFile(max_size=1, mode='w+b') as staged, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', return_value=staged):
+            asyncio.run(run())
+            self.assertTrue(staged.closed)
+
+        self.assertEqual(self.backend.calls, [])
+        with TestClient(app) as client:
+            self.assertEqual(self.upload(client=client).status_code, 201)
+
+    def test_cancellation_waits_for_in_progress_spool_write(self):
+        app = create_app(self.gateway, max_concurrent_uploads=1)
+
+        async def run(staged):
+            loop = asyncio.get_running_loop()
+            writing = asyncio.Event()
+            finish = threading.Event()
+            sent = []
+            write = staged.write
+
+            def write_chunk(chunk):
+                loop.call_soon_threadsafe(writing.set)
+                if not finish.wait(5):
+                    raise AssertionError('The test did not release the spool writer')
+                return write(chunk)
+
+            async def receive():
+                return {'type': 'http.request', 'body': b'first', 'more_body': False}
+
+            with patch.object(staged, 'write', side_effect=write_chunk):
+                task = asyncio.create_task(self.stream_upload(app, receive, sent))
+                try:
+                    await asyncio.wait_for(writing.wait(), timeout=5)
+                    task.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(task.done())
+                    self.assertFalse(staged.closed)
+                    capacity_response = []
+                    await self.stream_upload(app, receive, capacity_response)
+                    self.assertEqual(capacity_response[0]['status'], 503)
+                finally:
+                    finish.set()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(task, timeout=5)
+                self.assertEqual(sent, [])
+
+        with SpooledTemporaryFile(max_size=1, mode='w+b') as staged, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', return_value=staged):
+            asyncio.run(run(staged))
+            self.assertTrue(staged.closed)
+        self.assertEqual(self.backend.calls, [])
+        with TestClient(app) as client:
+            self.assertEqual(self.upload(client=client).status_code, 201)
+
+    def test_invalid_upload_receive_timeout(self):
+        for value in (0, -1, True, None, '30', float('nan'), float('inf'), 86401):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'upload_receive_timeout'):
+                create_app(self.gateway, upload_receive_timeout_seconds=value)
 
     def test_parallel_roundtrip(self):
         def one(i):
@@ -228,6 +527,28 @@ class HTTPTests(unittest.TestCase):
             self.assertEqual(self.upload(token=wrong,client=c).status_code,401)
         self.assertEqual(len(self.backend.objects),1)
 
+    def test_builtin_s3_and_minio_use_one_application_spool(self):
+        for tenant, token, size in (('a', 'alice', 0), ('a', 'alice', 5),
+                                    ('a', 'alice', 1_000_000), ('b', 'bob', 2_000_000)):
+            opened = []
+            def spool(*args, **kwargs):
+                file = SpooledTemporaryFile(*args, **kwargs)
+                opened.append(file)
+                return file
+
+            name = 'é_合同.pdf'
+            content = b'x' * size
+            with self.subTest(tenant=tenant, size=size), patch(
+                    'blob_filename_fix.limits.SpooledTemporaryFile', side_effect=spool):
+                response = self.upload(name, content, token=token, tenant=tenant)
+                self.assertEqual(response.status_code, 201)
+                self.assertEqual(response.json()['size_bytes'], size)
+                metadata, stored = self.backend.objects[f'tenant-{tenant}', response.json()['key']]
+                self.assertEqual(base64.b64decode(metadata[METADATA_KEY]).decode('utf-8'), name)
+                self.assertEqual(stored, content)
+                self.assertEqual(len(opened), 1)
+                self.assertTrue(opened[0].closed)
+
     def test_azure_http_contract(self):
         from polyglotblobkit import encode_filename
         from polyglotblobkit.storage import AzureFilenameStorage
@@ -241,8 +562,11 @@ class HTTPTests(unittest.TestCase):
         adapter=AzureFilenameStorage(container,max_upload_mb=1)
         gw=TenantGateway(verifier=self.verifier,bindings=[Binding(TenantPolicy('a',Config(max_upload_mb=1)),'azure/a',adapter)],
             grants=[Grant(Identity('issuer','alice'),'a',frozenset({'upload','download'}))])
-        with TestClient(create_app(gw)) as c:
+        with TestClient(create_app(gw)) as c, patch(
+                'blob_filename_fix.limits.SpooledTemporaryFile', wraps=SpooledTemporaryFile) as spool:
             r=self.upload('合同.pdf',b'abc',client=c); self.assertEqual(r.status_code,201)
+            spool.assert_called_once()
+            self.assertTrue(blob.upload_blob.call_args.args[0].closed)
             self.assertEqual(captured,{'data':b'abc','blob_type':'BlockBlob','metadata':{METADATA_KEY:encode_filename('合同.pdf')},'overwrite':False})
             r=c.get('/v1/tenants/a/files/'+r.json()['key'],headers={'Authorization':'Bearer alice'})
             self.assertEqual(r.content,b'abc')

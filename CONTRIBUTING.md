@@ -26,6 +26,7 @@ From a virtual environment in the repository root:
 ```sh
 python -m pip install '.[security,s3,http,test]'
 python -m unittest discover -s tests -v
+python -X utf8=0 -m unittest discover -s tests -v
 python tools/generate_messages.py --check
 node --test web/*.test.mjs
 ```

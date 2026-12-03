@@ -2,6 +2,7 @@
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from . import _validate_filename_unicode_policy
 
 MAX_CONFIG_MB = 9_007_199_254  # decimal MB, within JS safe integer bytes
 
@@ -21,6 +22,7 @@ class Config:
     max_upload_mb: int = 50
     locale: str = 'en'
     modules: Modules = field(default_factory=Modules)
+    filename_unicode_policy: str = 'compatible'
 
     def __post_init__(self):
         if type(self.version) is not int or self.version != 1:
@@ -31,10 +33,11 @@ class Config:
             raise ValueError('locale must be a non-empty string')
         if not isinstance(self.modules, Modules):
             raise ValueError('modules must be Modules')
+        _validate_filename_unicode_policy(self.filename_unicode_policy)
 
     @classmethod
     def from_dict(cls, data):
-        if not isinstance(data, dict) or set(data) - {'version','max_upload_mb','locale','modules'}:
+        if not isinstance(data, dict) or set(data) - {'version','max_upload_mb','locale','modules','filename_unicode_policy'}:
             raise ValueError('Invalid configuration fields')
         modules = data.get('modules', {})
         if not isinstance(modules, dict) or set(modules) - {'ui_limiter','backend_limiter','legacy_support'}:
@@ -47,5 +50,8 @@ class Config:
 
     def browser_policy(self):
         """Publish only UI settings, not server module flags or credentials."""
-        return {'version': self.version, 'max_upload_mb': self.max_upload_mb,
-                'locale': self.locale, 'modules': {'ui_limiter': self.modules.ui_limiter}}
+        policy = {'version': self.version, 'max_upload_mb': self.max_upload_mb,
+                  'locale': self.locale, 'modules': {'ui_limiter': self.modules.ui_limiter}}
+        if self.filename_unicode_policy == 'strict':
+            policy['filename_unicode_policy'] = self.filename_unicode_policy
+        return policy

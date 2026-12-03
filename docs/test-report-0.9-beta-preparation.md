@@ -1,5 +1,8 @@
 # Local beta preparation verification
 
+> **Historical snapshot.** The text below records an earlier milestone.
+> See [current compatibility and verification](compatibility.md) for this checkout.
+
 Source basis: 0.8 integration preview commit `cb9832f`, with documentation,
 issue templates and version metadata changes for the 0.9.0-beta.1 candidate.
 This is a local preparation report, not verification of the final GitHub release.

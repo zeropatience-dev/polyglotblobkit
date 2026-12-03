@@ -1,45 +1,29 @@
 # Compatibility and verification matrix
 
-Status at beta preparation. A passed unit test or emulator job is not a live
-provider result. The 0.8 GitHub check statuses below were reported by the
-maintainer; exact CI logs and versions should be reviewed before release.
+The table describes the checkout prepared for the unpublished beta.2 draft.
+It separates what each test exercises from the environments it cannot verify.
+For exact hosted CI results, inspect the run for the commit being evaluated.
 
-| Area | Evidence / scope | Remaining gaps |
+| Area | Local verification | Remaining gaps |
 | --- | --- | --- |
-| Python core | 0.8 local Python 3.13: 111 tests across modules; initial GitHub unit checks reported green; CI configured for 3.10 and 3.13 | Other versions, OS and application integrations not independently verified |
-| JavaScript | 0.8 local Node 22: 15 tests; Chromium smoke reported green in initial GitHub import | Safari, Firefox, desktop/mobile integration and full real drag gestures |
-| Unicode | Exact UTF-8 metadata round trips and edge cases in tests | Arbitrary external filesystem rules and UI rendering; no universal compatibility claim |
-| Azure | Mock/SDK behavior and Azurite check reported green | Actual Azure account, Data Lake/SFTP, scoped tenant credentials, external systems |
-| S3 | boto3 Stubber and fake storage | Live AWS, policy and versioning behaviors |
-| MinIO | S3-compatible adapter and fake/contract tests | Real MinIO endpoint and versions |
-| HTTP | In-process ASGI tests and simulated errors | Real network failure, reverse proxy, production deployment |
-| Docker | Build check reported green on initial GitHub import | Running deployment and operational behavior |
-| Security | Negative tests, JWT signatures and simulated tenant isolation | Independent review, identity lifecycle, true provider isolation, distributed limits |
-| Reversibility | Standard Base64/UTF-8 recovery tested with simulated storage | Live migration, metadata-preserving copy, full export utility |
-| Performance | 40 simulated round trips with eight caller threads in 0.8 | Production throughput, disk pressure and memory benchmarks |
-| i18n | Eight draft catalogs, consistency checks, Arabic RTL demo | Professional linguistic/accessibility review |
+| Python | Python 3.10 and 3.13 unit, ASGI and SDK contract suites, including UTF-8 mode off | Other interpreters and application environments |
+| JavaScript and demo | Node tests; Chromium desktop and narrow mobile-viewport checks, including keyboard focus and Arabic RTL | Firefox, Safari, physical mobile devices and independent accessibility review |
+| Filenames | Exact UTF-8 metadata round trips including extensions, combining marks, bidi policy and emoji | Downstream client/filesystem rules, confusable characters and other Unicode spoofing |
+| Azure | Mocked SDK calls and a local Azurite emulator | Live Azure account, RBAC and network policy |
+| S3 and MinIO | In-memory providers and boto3 SDK contract tests | Live AWS S3 and real MinIO endpoint tests, including deployment policy and versioning |
+| HTTP | In-process ASGI tests for authorization, streaming, timeout, cancellation and errors | Proxy, network failure and real provider response behavior |
+| Docker and supply chain | Locked wheels verified for Linux amd64 and arm64; pinned base OS and emulator scanned | Local final-image build/runtime verification and remaining container findings |
+| Security | JWT signature tests, simulated tenant isolation and redacted errors | Independent audit, key rotation/revocation, verified isolation in real providers |
+| Resources | One application spool for built-in HTTP uploads, per-process limits, bounded body reception | Distributed quotas, provider timeout configuration, production benchmarks |
+| Languages | Eight complete catalogs checked for shared keys and generated browser output | Professional translation review |
 
-The old documentation in this repository records previous milestone-specific
-limitations, some of which were addressed by 0.8. No production-ready claim is
-made. The beta candidate does not include complete MIME preservation, extension
-preservation, malware detection, multi-worker quotas or a dynamic tenant admin API.
-No automatic cloud migration or integration into closed third-party UIs is provided.
+Simulation uses in-process fakes or SDK stubs. Azurite serves requests across a
+local HTTP connection and approximates parts of the Azure API. Neither
+establishes live cloud behavior, production reliability or performance.
 
-## Dependency and release checks
-
-Run the tests in [CONTRIBUTING.md](../CONTRIBUTING.md) and review the exact GitHub
-Actions logs for the release commit. A fresh, isolated virtual environment with
-all supported extras installed is needed to audit the resolved dependencies:
-
-```sh
-python -m pip install '.[azure,s3,minio,security,http,test]' pip-audit
-python -m pip check
-python -m pip_audit
-```
-
-This requires network access to install packages and query a vulnerability
-service. It may report known vulnerabilities in direct or transitive packages;
-review and resolve applicable findings rather than ignoring them. A clean result
-is not proof of security. Dependency versions are ranges, not a frozen lockfile;
-record the versions and date of the audit, and repeat for supported environments.
-No successful vulnerability audit is claimed by this documentation.
+Downloads preserve the original name and extension through metadata while
+serving content as `application/octet-stream`. There is no malware scanning,
+automatic cloud migration or dynamic tenant administration. Use isolated
+environments and synthetic files. See [security policy](../SECURITY.md),
+[contribution checks](../CONTRIBUTING.md), and the [dependency and container
+audit](supply-chain.md#review-on-2026-12-03).
