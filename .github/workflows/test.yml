@@ -104,4 +104,78 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP" trivy
           docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' pbk:ci
           "$RUNNER_TEMP/trivy" image --image-src docker --scanners vuln --pkg-types os,library \
-            --no-progress --format table --exit-code 0 pbk:ci
+            --no-progress --format json --output "$RUNNER_TEMP/pbk-image-scan.json" pbk:ci
+          "$RUNNER_TEMP/trivy" convert --format table "$RUNNER_TEMP/pbk-image-scan.json"
+      - name: Verify the finished image filesystem and compare inventories
+        run: |
+          docker run --rm --entrypoint python pbk:ci -c '
+          import importlib.util
+          from importlib.metadata import distributions
+
+          versions = sorted(d.version for d in distributions() if d.metadata["Name"].lower() == "setuptools")
+          print("PBK_RUNTIME_SETUPTOOLS", versions, "importable:", importlib.util.find_spec("setuptools") is not None)
+          '
+          docker run --rm --entrypoint dpkg-query pbk:ci -W \
+            '-f=${Package}\t${source:Package}\t${source:Version}\t${Version}\n' > "$RUNNER_TEMP/pbk-debian.tsv"
+          rootfs="$RUNNER_TEMP/pbk-rootfs"
+          mkdir -p "$rootfs"
+          container="$(docker create pbk:ci)"
+          trap 'docker rm "$container" >/dev/null' EXIT
+          docker export "$container" | tar --no-same-owner --no-same-permissions -xf - -C "$rootfs"
+          "$RUNNER_TEMP/trivy" rootfs --skip-db-update --scanners vuln --pkg-types os,library \
+            --no-progress --format json --output "$RUNNER_TEMP/pbk-rootfs-scan.json" "$rootfs"
+          python3 - "$rootfs" "$RUNNER_TEMP" <<'PY'
+          import json
+          import sys
+          import zipfile
+          from pathlib import Path
+
+          rootfs, reports = (Path(arg) for arg in sys.argv[1:])
+          setuptools_files, bundled, sboms = [], [], []
+          for path in rootfs.rglob("*"):
+              if path.is_symlink() or not path.is_file():
+                  continue
+              relative = path.relative_to(rootfs).as_posix()
+              parts = relative.lower().split("/")
+              name = parts[-1]
+              if any(p == "setuptools" or p.startswith("setuptools-") for p in parts):
+                  setuptools_files.append(relative)
+              if name.endswith((".whl", ".egg", ".zip")) and zipfile.is_zipfile(path):
+                  with zipfile.ZipFile(path) as archive:
+                      if any("setuptools/" in n.lower() or "setuptools-" in n.lower()
+                             for n in archive.namelist()):
+                          bundled.append(relative)
+              if name.endswith((".spdx.json", ".cdx.json")) or (
+                  "sbom" in name and name.endswith(".json")
+              ):
+                  sboms.append(relative)
+          for label, entries in (("PBK_SETUPTOOLS_FILES", setuptools_files),
+                                 ("PBK_SETUPTOOLS_ARCHIVES", bundled),
+                                 ("PBK_FILESYSTEM_SBOMS", sboms)):
+              print(label, json.dumps(sorted(entries)))
+
+          debian = {}
+          for line in (reports / "pbk-debian.tsv").read_text(encoding="utf-8").splitlines():
+              binary, source, source_version, version = line.split("\t")
+              debian[binary] = (source, source_version, version)
+          for scan in ("image", "rootfs"):
+              data = json.loads((reports / f"pbk-{scan}-scan.json").read_text(encoding="utf-8"))
+              for result in data["Results"]:
+                  entries = result.get("Vulnerabilities") or []
+                  print("PBK_SCAN_TOTAL", scan, result["Class"], result.get("Type"), len(entries))
+                  for package in result.get("Packages") or []:
+                      if package["Name"].lower() == "setuptools":
+                          print("PBK_SCAN_SETUPTOOLS", scan, package["Version"],
+                                json.dumps(package.get("Layer")), package.get("FilePath", ""))
+                  for finding in entries:
+                      name = finding["PkgName"]
+                      if name.lower() == "setuptools":
+                          print("PBK_SCAN_ADVISORY", scan, finding["VulnerabilityID"])
+                      if scan == "rootfs" and result.get("Type") == "debian" and (
+                          finding["Severity"] == "HIGH" or finding.get("FixedVersion")
+                      ):
+                          source, source_version, version = debian[name.split(":", 1)[0]]
+                          print("PBK_DEBIAN", finding["VulnerabilityID"], name, source,
+                                source_version, version, finding["Severity"], finding.get("FixedVersion", ""),
+                                finding.get("Status", ""), sep="\t")
+          PY
