@@ -57,7 +57,8 @@ once a new base already contains that fix or a later version.
 
 Docker installs checked wheels before building the local project with the
 pinned backend and no index, build isolation or dependency resolution for the
-local build step. It removes setuptools in the same layer after building.
+local build step. It removes setuptools, pip and the bundled pip bootstrap wheel from the
+runtime filesystem after the installation and dependency check.
 The context allowlist admits explicit source files and
 required build inputs. If a Python module or required package-data file is
 added, update the allowlist. Runtime uses UID and GID 10001, with application
@@ -112,14 +113,12 @@ The other base-image entries did not have fixed versions reported for this
 release in the scan, including the deferred OpenSSL issues
 [CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494)
 and [CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709).
-The base scan does not verify the final image. The Debian archive indexes were
+See the finished-image assessment below for separate runtime evidence. The Debian archive indexes were
 checked for both architectures. Docker was still unavailable locally during
 final review. The Docker CI job builds the release candidate, checks UID and
 GID 10001 and the HTTP factory and storage SDK imports, then scans the finished
 image for OS and Python package advisories with a checksum-pinned Trivy binary.
-Review the scanned image ID, platform, date and remaining findings in CI before
-release. Findings are reported for manual triage. The
-pinned Debian upgrades are build inputs pending confirmation in that image.
+The CI job reports findings for manual triage.
 
 The Azurite 3.35.0 candidate used end-of-support Alpine 3.21 and had 103 OS
 package/advisory matches, including two critical entries. The CI pin uses
@@ -139,3 +138,55 @@ with the review records the package versions, advisory IDs and scanner scopes.
 A clean advisory result is limited to the packages, versions and advisory data
 available at scan time. It does not cover every vulnerability, container OS
 package, application behavior or pipeline setting.
+
+## Finished image assessment for beta.2
+
+On 2026-12-03, the [diagnostic CI run](https://github.com/zeropatience-dev/polyglotblobkit/actions/runs/47180414289)
+reproduced three setuptools 70.3.0 findings in the image and in its exported
+filesystem. Python found no importable setuptools module or installed
+distribution metadata. The pip vendor manifest and CycloneDX SBOM identified
+setuptools 70.3.0 as the source of the bundled `pkg_resources` code. The bundled
+`ensurepip` wheel also contained that vendored code. This explains the package
+matches without assuming that all advisory-affected modules were shipped or
+reachable. [CVE-2025-47273](https://github.com/pypa/setuptools/security/advisories/GHSA-5rjg-fvgr-3xxf)
+· [CVE-2026-59890](https://github.com/pypa/setuptools/security/advisories/GHSA-h35f-9h28-mq5c)
+· [GHSA-xmj3-9gf7-h52w](https://github.com/advisories/GHSA-xmj3-9gf7-h52w)
+
+The Docker build removes both pip and its bootstrap wheel from the runtime
+filesystem after checking installed dependencies. In the
+[rebuilt Linux amd64 image](https://github.com/zeropatience-dev/polyglotblobkit/actions/runs/47181330139),
+CI verified UID/GID 10001, server and storage imports, and the absence of
+importable pip and setuptools, setuptools metadata, vendored
+`pkg_resources`, and bundled installer wheels in the exported filesystem.
+Trivy 0.77.0 reported zero Python findings in both scans, without suppressions.
+
+Both scans reported **229 Debian matches, 53 high and zero critical**.
+The high matches cover **13 CVEs across seven source packages**. On the review
+date, the Debian tracker marked all 13 open for Trixie, with some fixes
+deferred or scheduled for a point update. Comparing the 21 affected amd64
+binary packages against the `trixie`, `trixie-updates` and `trixie-security`
+indexes found no newer indexed version. The pinned fixes for CVE-2026-124851
+and CVE-2026-135901 were installed and both advisories were absent from the
+scan. [Debian Security Tracker](https://security-tracker.debian.org/tracker/)
+· [Debian archive](https://deb.debian.org/debian/dists/trixie/)
+· [Debian security archive](https://security.debian.org/debian-security/dists/trixie-security/)
+
+| Source package | High matches | Affected binaries | Open advisories | Runtime context |
+|---|---:|---|---|---|
+| `acl` | 1 | `libacl1` | [CVE-2026-54369](https://security-tracker.debian.org/tracker/CVE-2026-54369) | The shared ACL library remains present. |
+| `ncurses` | 4 | `libncursesw6`, `libtinfo6`, `ncurses-base`, `ncurses-bin` | [CVE-2025-69720](https://security-tracker.debian.org/tracker/CVE-2025-69720) | Terminal libraries and utilities remain present. The service runs without an interactive terminal. |
+| `openssl` | 6 | `libssl3t64`, `openssl`, `openssl-provider-legacy` | [CVE-2026-107494](https://security-tracker.debian.org/tracker/CVE-2026-107494), [CVE-2026-124709](https://security-tracker.debian.org/tracker/CVE-2026-124709) | Python links its TLS module to OpenSSL and the storage SDKs use HTTPS. The QUIC advisory needs separate reachability analysis. |
+| `perl` | 1 | `perl-base` | [CVE-2026-9538](https://security-tracker.debian.org/tracker/CVE-2026-9538) | The base runtime includes Perl. The application does not invoke it directly. |
+| `sqlite3` | 3 | `libsqlite3-0` | [CVE-2026-119373](https://security-tracker.debian.org/tracker/CVE-2026-119373), [CVE-2026-119374](https://security-tracker.debian.org/tracker/CVE-2026-119374), [CVE-2026-119379](https://security-tracker.debian.org/tracker/CVE-2026-119379) | Python exposes SQLite through its standard library. The server does not require a SQLite backend. |
+| `systemd` | 2 | `libsystemd0`, `libudev1` | [CVE-2026-16742](https://security-tracker.debian.org/tracker/CVE-2026-16742) | Shared libraries are present. Uvicorn is the service process. |
+| `util-linux` | 36 | `bsdutils`, `libblkid1`, `liblastlog2-2`, `libmount1`, `libsmartcols1`, `libuuid1`, `login`, `mount`, `util-linux` | [CVE-2026-76642](https://security-tracker.debian.org/tracker/CVE-2026-76642), [CVE-2026-78408](https://security-tracker.debian.org/tracker/CVE-2026-78408), [CVE-2026-78409](https://security-tracker.debian.org/tracker/CVE-2026-78409), [CVE-2026-78410](https://security-tracker.debian.org/tracker/CVE-2026-78410) | Base utilities and shared libraries remain present. The upload and download paths do not directly invoke mount or namespace utilities. |
+
+Package presence and direct usage only describe part of the exposure. The
+review did not establish exploitability for the individual Debian findings.
+The finished-image evidence applies to Linux amd64. A finished arm64 build and
+scan and live cloud validation remain open.
+
+An experimental beta is acceptable for isolated, non-root evaluation with
+synthetic data if the maintainer accepts the documented Debian findings.
+Defer public-facing or confidential-data production deployments pending
+further validation and review of Debian updates and runtime exposure.

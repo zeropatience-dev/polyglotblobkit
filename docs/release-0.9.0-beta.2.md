@@ -67,8 +67,10 @@ approval and the checks below.
 - Base64 is reversible metadata, and the strict Unicode policy covers only
   specific formatting controls. Original filenames remain retrievable by
   authorized metadata readers.
-- Some container advisories remain open. See the [dependency and container
-  review](supply-chain.md#review-on-2026-12-03). CI must build the finished
-  application image, verify non-root execution and imports, and scan that image
-  for known OS and Python-package vulnerabilities. Review the remaining
-  findings before merging, tagging or publishing.
+- CI built and scanned the finished Linux amd64 image and verified non-root
+  execution and imports. The image and exported filesystem scans reported no
+  Python advisory matches. Debian still had 53 high-severity matches covering
+  13 open CVEs. The finished arm64 image has yet to be verified. See the
+  [finished image assessment](supply-chain.md#finished-image-assessment-for-beta2).
+  Limit beta use to isolated evaluation with synthetic data. Defer production
+  use with confidential data pending further validation and security review.
