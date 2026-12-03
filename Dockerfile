@@ -17,6 +17,8 @@ RUN python -m pip --disable-pip-version-check install --no-cache-dir --require-h
     && python -m pip --disable-pip-version-check install --no-cache-dir --no-index --no-build-isolation --no-deps . \
     && python -m pip uninstall --yes setuptools \
     && python -m pip check \
+    && python -m pip uninstall --yes pip \
+    && rm /usr/local/lib/python3.13/ensurepip/_bundled/pip-*.whl \
     && groupadd --system --gid 10001 pbk \
     && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin pbk
 USER 10001:10001

@@ -113,7 +113,10 @@ jobs:
           from importlib.metadata import distributions
 
           versions = sorted(d.version for d in distributions() if d.metadata["Name"].lower() == "setuptools")
-          print("PBK_RUNTIME_SETUPTOOLS", versions, "importable:", importlib.util.find_spec("setuptools") is not None)
+          has_setuptools = importlib.util.find_spec("setuptools") is not None
+          has_pip = importlib.util.find_spec("pip") is not None
+          print("PBK_RUNTIME_SETUPTOOLS", versions, "importable:", has_setuptools, "pip:", has_pip)
+          assert not (versions or has_setuptools or has_pip)
           '
           docker run --rm --entrypoint dpkg-query pbk:ci -W \
             '-f=${Package}\t${source:Package}\t${source:Version}\t${Version}\n' > "$RUNNER_TEMP/pbk-debian.tsv"
@@ -131,7 +134,7 @@ jobs:
           from pathlib import Path
 
           rootfs, reports = (Path(arg) for arg in sys.argv[1:])
-          setuptools_files, bundled, sboms = [], [], []
+          setuptools_files, vendored, bundled, sboms = [], [], [], []
           for path in rootfs.rglob("*"):
               if path.is_symlink() or not path.is_file():
                   continue
@@ -140,9 +143,13 @@ jobs:
               name = parts[-1]
               if any(p == "setuptools" or p.startswith("setuptools-") for p in parts):
                   setuptools_files.append(relative)
-              if name.endswith((".whl", ".egg", ".zip")) and zipfile.is_zipfile(path):
+              if "pkg_resources" in parts:
+                  vendored.append(relative)
+              if name.endswith(".whl") and name.startswith("pip-"):
+                  bundled.append(relative)
+              elif name.endswith((".whl", ".egg", ".zip")) and zipfile.is_zipfile(path):
                   with zipfile.ZipFile(path) as archive:
-                      if any("setuptools/" in n.lower() or "setuptools-" in n.lower()
+                      if any(any(part in n.lower() for part in ("setuptools/", "setuptools-", "pkg_resources/"))
                              for n in archive.namelist()):
                           bundled.append(relative)
               if name.endswith((".spdx.json", ".cdx.json")) or (
@@ -150,6 +157,7 @@ jobs:
               ):
                   sboms.append(relative)
           for label, entries in (("PBK_SETUPTOOLS_FILES", setuptools_files),
+                                 ("PBK_PKG_RESOURCES_FILES", vendored),
                                  ("PBK_SETUPTOOLS_ARCHIVES", bundled),
                                  ("PBK_FILESYSTEM_SBOMS", sboms)):
               print(label, json.dumps(sorted(entries)))
@@ -178,4 +186,5 @@ jobs:
                           print("PBK_DEBIAN", finding["VulnerabilityID"], name, source,
                                 source_version, version, finding["Severity"], finding.get("FixedVersion", ""),
                                 finding.get("Status", ""), sep="\t")
+          assert not (setuptools_files or vendored or bundled)
           PY
